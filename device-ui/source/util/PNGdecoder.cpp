@@ -39,7 +39,7 @@ void initPNGDecoder(void)
     static void *pngBuffer = nullptr;
     if (!pngBuffer)
         pngBuffer = lv_malloc(sizeof(PNG));
-    if (!png)
+    if (!png && pngBuffer)
         png = ::new (pngBuffer) PNG();
 }
 #endif

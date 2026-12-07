@@ -64,6 +64,10 @@ Open **Nodes** and select a node to access its actions. The node menu provides d
 
 When GPS is configured off, press the GPS button to request one fresh position. MeshFlow powers the receiver, searches for up to five minutes, then powers it down after a fix or timeout. Press the GPS button again to cancel. The saved GPS setting remains off, and a successful fix updates the local position without immediately broadcasting it. A fixed-position configuration is not overridden. Acquisition time depends on reception and the receiver's previous state.
 
+### Wi‑Fi, maps, and timezone
+
+Use Settings to toggle Wi‑Fi and GPS and choose a timezone. The GPS-based timezone option uses approximate geographic ranges; check the result, especially near boundaries. Hold Center on Map at Home to open its settings. MeshFlow can use saved map tiles and download missing tiles over Wi‑Fi when a tile provider is configured.
+
 ### Display and power
 
 Press **Home twice** to lock and turn off the display; double-click **Center** to unlock. For an ordinary screen timeout, the first key press wakes the display without also activating the selected control. MeshFlow is designed to keep the radio operating while the display is off.
@@ -86,13 +90,13 @@ This is experimental firmware. Before installing, make sure you can restore a kn
 
 ## Beta firmware
 
-The [M9 application image](release/firmware.bin), its [SHA-256 checksum](release/SHA256SUMS), and [beta release notes](RELEASE-NOTES.md) are included for evaluation. It was built for the `thinknode_m9-tft` target and flashed on my M9. This is an application image, not a factory image. Installation depends on the device's actual partition layout; do not use a full-flash erase to install it. The intended installation method is the Meshtastic Web Flasher with a locally uploaded update image; see the [installation guide](INSTALLATION.md). I have not yet tested the complete browser workflow on an M9.
+The [M9 application image](release/firmware.bin), its [SHA-256 checksum](release/SHA256SUMS), and [release notes](RELEASE-NOTES.md) are included for evaluation. This candidate was built for the `thinknode_m9-tft` target; its diagnostic predecessor was tested on my M9 and the clean image still needs hardware testing. This is an application image, not a factory image. Installation depends on the device's actual partition layout; do not use a full-flash erase to install it. The intended installation method is the Meshtastic Web Flasher with a locally uploaded update image; see the [installation guide](INSTALLATION.md). I have not yet tested the complete browser workflow on an M9.
 
 ## Source and build status
 
 The `firmware/` and `device-ui/` directories contain snapshots of the source used in my local M9 build, including local modifications. They retain their upstream license files. The M9 configuration points to the included Device UI and uses the `thinknode_m9-tft` PlatformIO target.
 
-**The source snapshot and its custom SDK have been built in an isolated environment.** The SDK configuration matched the recorded beta configuration. The first clean build needed a PlatformIO version workaround. The upstream firmware submodule sources are included at their recorded revisions. See [SOURCE-NOTES.md](SOURCE-NOTES.md) for the captured revisions and limitations.
+**An earlier source snapshot and its custom SDK were built in an isolated environment.** The current candidate was built with the existing local SDK and build cache; an independent clean build of this exact snapshot has not been completed. The earlier clean build needed a PlatformIO version workaround. The upstream firmware submodule sources are included at their recorded revisions. See [SOURCE-NOTES.md](SOURCE-NOTES.md) for the captured revisions and limitations.
 
 ## Credits and licensing
 

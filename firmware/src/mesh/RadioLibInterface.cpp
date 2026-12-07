@@ -652,7 +652,8 @@ void RadioLibInterface::onNotify(uint32_t notification)
                         // actual transmission as short as possible
                         txp = txQueue.dequeue();
                         assert(txp);
-                        startSend(txp);
+                        if (!startSend(txp))
+                            setTransmitDelay();
                         LOG_TRACE("%d packets in TX queue", txQueue.getMaxLen() - txQueue.getFree());
                     }
                 }
@@ -782,6 +783,17 @@ meshtastic_MeshPacket *RadioLibInterface::handleTransmitInterrupt()
 void RadioLibInterface::completeSending()
 {
     finishSentPacket(detachSentPacket());
+}
+
+void RadioLibInterface::finishInterruptedSend(bool txDone)
+{
+    if (auto *p = detachSentPacket()) {
+        if (txDone)
+            finishSentPacket(p);
+        else
+            packetPool.release(p);
+        setTransmitDelay();
+    }
 }
 
 meshtastic_MeshPacket *RadioLibInterface::detachSentPacket()
@@ -1165,6 +1177,12 @@ void RadioLibInterface::checkStaleRxFlags()
 
 void RadioLibInterface::periodicRadioMaintenance()
 {
+    RadioSequence maintenanceSequence(this);
+    // Never let recovery or AGC maintenance force a standby while the radio is
+    // transmitting; that loses the in-flight packet and can leave queued TX
+    // work permanently stalled.
+    if (sendingPacket)
+        return;
     // Every startReceive() call site is event-driven (RX/TX ISR, the CAD-busy branch, reconfigure), and a
     // radio left with RX off can no longer raise an RX interrupt - on a node with nothing to transmit
     // nothing would ever re-arm it. This periodic tick is that retry; maybeRecoverChipStateLoss() throttles.

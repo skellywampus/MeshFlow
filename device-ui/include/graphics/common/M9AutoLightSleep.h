@@ -5,6 +5,9 @@ struct M9SleepStats {
     uint32_t initialized, error, screenOff, gpsOn, wifiOn, usbOn, busUsers, wifiSleepReady;
 };
 extern "C" void meshflow_m9_pm_ui(bool screenOff, bool wifiOn);
+// Queue M9 GNSS display-sleep handling in the normal firmware task.  This must
+// never power-cycle the receiver from an ESP-IDF light-sleep callback.
+extern "C" void meshflow_m9_request_gps_display_sleep(bool screenOff);
 extern "C" void meshflow_m9_pm_gps(bool active);
 extern "C" void meshflow_m9_pm_radio_arm(bool active);
 extern "C" bool meshflow_m9_pm_claim_radio();

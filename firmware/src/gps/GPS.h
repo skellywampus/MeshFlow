@@ -134,6 +134,9 @@ class GPS : private concurrency::OSThread
     void startM9OneShot();
     void finishM9OneShot(int result);
     bool m9OneShotActive() const { return m9OneShot; }
+    // Park the receiver once when the M9 display turns off.  Its normal update
+    // scheduler remains responsible for subsequent timed position searches.
+    void setM9DisplaySleep(bool screenOff);
 #endif
 
     // Change the power state of the GPS - for power saving / shutdown
@@ -235,6 +238,7 @@ class GPS : private concurrency::OSThread
 #ifdef ELECROW_ThinkNode_M9
     bool m9OneShot = false;
     uint32_t m9OneShotStarted = 0;
+    bool m9DisplaySleepForced = false;
 #endif
 
     bool shouldPublish = false; // If we've changed GPS state, this will force a publish the next loop()

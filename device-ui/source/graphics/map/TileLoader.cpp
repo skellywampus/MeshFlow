@@ -8,6 +8,10 @@
 #ifdef ARDUINO_ARCH_ESP32
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#ifdef ELECROW_ThinkNode_M9
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
+#endif
 
 static constexpr uint32_t WORKER_EXIT_TIMEOUT_MS = 10000; // wait for worker to exit before queues die
 
@@ -16,7 +20,11 @@ void AsyncTileLoader::workerTask(void *arg)
     AsyncTileLoader *self = static_cast<AsyncTileLoader *>(arg);
     self->workerLoop();
     self->exited_ = true;
+#ifdef ELECROW_ThinkNode_M9
+    vTaskDeleteWithCaps(nullptr);
+#else
     vTaskDelete(nullptr);
+#endif
 }
 
 void AsyncTileLoader::start(ITileService *service)
@@ -28,12 +36,26 @@ void AsyncTileLoader::start(ITileService *service)
     resultQueue_.reset();
     running_ = true;
     exited_ = false;
-    // pin to core 0; LVGL runs on core 1 — keep HTTP/decode off the UI core
-    BaseType_t rc = xTaskCreatePinnedToCore(workerTask, "tileLoader", 8192, this, 1, &taskHandle_, 0);
+    // Pin to core 0; LVGL runs on core 1. HTTPS + PNG decode has a materially
+    // deeper stack than storage-only loads on the M9, so reserve headroom there.
+#ifdef ELECROW_ThinkNode_M9
+    constexpr uint32_t TILE_LOADER_STACK_SIZE = 12288;
+#else
+    constexpr uint32_t TILE_LOADER_STACK_SIZE = 8192;
+#endif
+#ifdef ELECROW_ThinkNode_M9
+    BaseType_t rc = xTaskCreatePinnedToCoreWithCaps(workerTask, "tileLoader", TILE_LOADER_STACK_SIZE, this, 1, &taskHandle_, 0,
+                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    BaseType_t rc = xTaskCreatePinnedToCore(workerTask, "tileLoader", TILE_LOADER_STACK_SIZE, this, 1, &taskHandle_, 0);
+#endif
     if (rc != pdPASS) {
         ILOG_ERROR("Failed to create async tileLoader task");
         running_ = false;
         taskHandle_ = nullptr;
+#ifdef ELECROW_ThinkNode_M9
+        nextStartAttempt_ = lv_tick_get() + 10000;
+#endif
     }
 }
 
@@ -86,6 +108,11 @@ void AsyncTileLoader::stop()
 
 bool AsyncTileLoader::enqueue(uint32_t hash, uint32_t generation, const char *filename)
 {
+#ifdef ELECROW_ThinkNode_M9
+    // A temporary allocation failure must not leave the map permanently inert.
+    if (!running_ && service_ && static_cast<int32_t>(lv_tick_get() - nextStartAttempt_) >= 0)
+        start(service_);
+#endif
     if (!filename || !running_)
         return false;
     Request req;

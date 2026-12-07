@@ -4,11 +4,11 @@ MeshFlow is an experimental firmware update for the **Elecrow ThinkNode M9**. Th
 
 ## Meshtastic Web Flasher
 
-The [Meshtastic Web Flasher](https://flasher.meshtastic.org/) accepts a locally uploaded ESP32 update image. Its current source writes an uploaded update at `0x10000` without erasing the entire flash—the method used to install this image on my M9. **I have not yet tested the complete browser workflow on an M9**, so treat these steps as beta instructions. The flasher's appearance or behavior may change.
+The [Meshtastic Web Flasher](https://flasher.meshtastic.org/) accepts a locally uploaded ESP32 update image. Its current source writes an uploaded update at `0x10000` without erasing the entire flash—the update method used during my M9 testing. **I have not yet tested the complete browser workflow on an M9**, so treat these steps as beta instructions. The flasher's appearance or behavior may change.
 
 Before starting, back up configuration and credentials you need to keep, and have a known-good M9 recovery image and instructions available. This update relies on a compatible Meshtastic bootloader and partition layout already being present. On my M9, the application partition starts at `0x10000` and is 4,063,232 bytes. Other layouts or active boot slots may differ; do not proceed if you cannot confirm compatibility.
 
-1. Download **`firmware.bin`** from the [MeshFlow beta release](https://github.com/skellywampus/MeshFlow/releases/tag/v0.1.2). Do not rename it with a `.factory.bin` suffix.
+1. Download **`firmware.bin`** from the [MeshFlow releases page](https://github.com/skellywampus/MeshFlow/releases). Do not rename it with a `.factory.bin` suffix.
 2. Connect the ThinkNode M9 to the computer using a USB data cable.
 3. Open the [Meshtastic Web Flasher](https://flasher.meshtastic.org/) in a browser that supports Web Serial, such as Chrome or Edge.
 4. Select **ThinkNode M9**, then use the upload icon under Firmware to select the downloaded `firmware.bin`.

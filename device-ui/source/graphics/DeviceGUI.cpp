@@ -159,6 +159,9 @@ void DeviceGUI::task_handler(void)
             lv_timer_resume(refresh);
             lv_obj_invalidate(lv_screen_active());
         }
+        // The GPS task performs the actual, ordered receiver sleep/wake work.
+        // This task only reports the display transition.
+        meshflow_m9_request_gps_display_sleep(asleep);
         refreshPaused = asleep;
     }
     // Keep APB at 80 MHz and full CPU speed whenever Wi-Fi or the UI needs it.

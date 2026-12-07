@@ -64,6 +64,9 @@ class AsyncTileLoader
     BlockingQueue<Result> resultQueue_{MAX_PENDING_RESULTS};
     std::atomic<bool> running_{false};
     std::atomic<bool> exited_{false};
+#ifdef ELECROW_ThinkNode_M9
+    uint32_t nextStartAttempt_ = 0;
+#endif
 
 #ifdef ARDUINO_ARCH_ESP32
     TaskHandle_t taskHandle_ = nullptr;

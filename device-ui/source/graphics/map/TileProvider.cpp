@@ -2,18 +2,44 @@
 #include "graphics/map/MapTileSettings.h"
 #include "util/ILog.h"
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
 
 std::vector<std::tuple<std::string, std::string>> TileProvider::urlTemplates = {
     {"OpenStreetMap", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"}};
 
 std::string TileProvider::url(const char *filename)
 {
-    // try to match /z/x/y.png at the end of file path
-    int x, y, z;
-    int matched = sscanf(filename, "%*[^0-9]%d/%d/%d.png", &z, &x, &y);
-    if (matched != 3) {
-        ILOG_ERROR("failed to extract z/x/y from %s", filename);
-        x = y = z = 0;
+    // Read coordinates from the final three path components. Style directory
+    // names can contain digits, and local cache extensions can differ.
+    if (!filename) return {};
+    const char *yStart = std::strrchr(filename, '/');
+    if (!yStart || yStart == filename) return {};
+    const char *xSlash = yStart - 1;
+    while (xSlash > filename && *xSlash != '/') --xSlash;
+    if (*xSlash != '/' || xSlash == filename) return {};
+    const char *zSlash = xSlash - 1;
+    while (zSlash > filename && *zSlash != '/') --zSlash;
+    if (*zSlash != '/') return {};
+    auto component = [](const char *start, const char *end, int &value) {
+        if (start >= end) return false;
+        unsigned parsed = 0;
+        for (const char *p = start; p < end; ++p) {
+            if (*p < '0' || *p > '9') return false;
+            const unsigned digit = static_cast<unsigned>(*p - '0');
+            if (parsed > (static_cast<unsigned>(std::numeric_limits<int>::max()) - digit) / 10) return false;
+            parsed = parsed * 10 + digit;
+        }
+        value = static_cast<int>(parsed);
+        return true;
+    };
+    const char *yEnd = std::strrchr(yStart + 1, '.');
+    int z, x, y;
+    if (!yEnd || !component(zSlash + 1, xSlash, z) || !component(xSlash + 1, yStart, x) ||
+        !component(yStart + 1, yEnd, y)) {
+        ILOG_ERROR("failed to extract tile coordinates from %s", filename);
+        return {};
     }
     return url(z, x, y);
 }

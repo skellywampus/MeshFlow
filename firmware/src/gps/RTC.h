@@ -59,6 +59,11 @@ uint32_t getValidTime(RTCQuality minQuality, bool local = false);
 
 RTCSetResult readFromRTC();
 
+#ifdef ELECROW_ThinkNode_M9
+// Re-anchor ESP32 time after light sleep if it diverges from the M9's PCF8563.
+void reconcileM9HardwareRTC();
+#endif
+
 #ifdef PIO_UNIT_TESTING
 void setBootRelativeTimeForUnitTest(uint32_t secondsSinceBoot);
 void resetRTCStateForTests();

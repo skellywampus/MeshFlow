@@ -532,6 +532,9 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      * If a send was in progress finish it and return the buffer to the pool */
     void completeSending();
 
+    /** Finish or safely abandon an interrupted send, then reschedule queued traffic. */
+    void finishInterruptedSend(bool txDone);
+
     /** Clear sendingPacket and release its per-packet radio state; returns the packet, or null. */
     meshtastic_MeshPacket *detachSentPacket();
 

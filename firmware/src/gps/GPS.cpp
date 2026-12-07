@@ -2522,6 +2522,9 @@ void GPS::enable()
 
 int32_t GPS::disable()
 {
+#ifdef ELECROW_ThinkNode_M9
+    m9DisplaySleepForced = false;
+#endif
     enabled = false;
     setInterval(INT32_MAX);
     setPowerState(GPS_OFF);
@@ -2530,6 +2533,41 @@ int32_t GPS::disable()
 }
 
 #ifdef ELECROW_ThinkNode_M9
+void GPS::setM9DisplaySleep(bool screenOff)
+{
+    if (!screenOff) {
+        if (!m9DisplaySleepForced)
+            return;
+        // The receiver was powered down while the display was off.  Discard
+        // any UART fragment and promptly resume normal acquisition on wake.
+        m9DisplaySleepForced = false;
+        clearBuffer();
+        up();
+        setIntervalFromNow(0);
+        return;
+    }
+
+    // Respect the explicit always-on tracking mode and one-shot acquisition.
+    // For ordinary scheduled updates, cut receiver power once; runOnce() will
+    // bring it back only at the next configured search deadline.
+    if (m9DisplaySleepForced || m9OneShot || !isEnabled() || config.position.fixed_position ||
+        config.position.gps_mode != meshtastic_Config_PositionConfig_GpsMode_ENABLED)
+        return;
+    const uint32_t updateInterval = Default::getConfiguredOrDefaultMs(config.position.gps_update_interval);
+    if (updateInterval <= GPS_UPDATE_ALWAYS_ON_THRESHOLD_MS)
+        return;
+
+    if (powerState == GPS_ACTIVE || powerState == GPS_IDLE) {
+        if (scheduling.hasValidFixSinceSearchStarted())
+            scheduling.informGotLock();
+        else
+            scheduling.informSearchFailed();
+        setPowerState(GPS_HARDSLEEP, scheduling.msUntilNextSearch());
+        fixQual = 0;
+    }
+    m9DisplaySleepForced = true;
+}
+
 void GPS::startM9OneShot()
 {
     m9OneShot = true;

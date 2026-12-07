@@ -11,6 +11,7 @@
 #include "comms/PacketServer.h"
 #include "graphics/DeviceScreen.h"
 #include "graphics/driver/DisplayDriverConfig.h"
+#include <atomic>
 #ifdef ELECROW_ThinkNode_M9
 #include "GPSStatus.h"
 #include "gps/GPS.h"
@@ -26,6 +27,8 @@ std::atomic<int> m9GpsRequested{-1};
 std::atomic<unsigned> m9GpsFixRequests{0};
 std::atomic<int> m9GpsFixStatus{0};
 std::atomic<uint8_t> m9RingtoneVolume{3};
+std::atomic<bool> m9GpsDisplaySleeping{false};
+std::atomic<bool> m9GpsDisplaySleepPending{false};
 }
 extern "C" int meshflow_m9_gps_fix_status() { return m9GpsFixStatus.load(); }
 extern "C" void meshflow_m9_gps_fix_finished(int result) { m9GpsFixStatus.store(result); }
@@ -51,6 +54,18 @@ extern "C" bool meshflow_m9_request_gps(bool enabled)
     concurrency::mainDelay.interrupt();
     return true;
 }
+extern "C" void meshflow_m9_request_gps_display_sleep(bool screenOff)
+{
+    m9GpsDisplaySleeping.store(screenOff);
+    m9GpsDisplaySleepPending.store(true);
+    concurrency::mainDelay.interrupt();
+}
+extern "C" void meshflow_m9_process_gps_display_sleep()
+{
+    if (!gps || !m9GpsDisplaySleepPending.exchange(false))
+        return;
+    gps->setM9DisplaySleep(m9GpsDisplaySleeping.load());
+}
 extern "C" void meshflow_m9_process_gps_request()
 {
     const int requested = m9GpsRequested.exchange(-1);
@@ -68,6 +83,8 @@ extern "C" void meshflow_m9_process_gps_request()
             return;
         }
         gpsStatus->observe(&gps->newStatus);
+        if (m9GpsDisplaySleeping.load())
+            gps->setM9DisplaySleep(true);
         nodeDB->saveToDisk(SEGMENT_CONFIG);
         return;
     }
@@ -401,9 +418,8 @@ static CallbackObserver<DeviceScreen, esp_sleep_wakeup_cause_t> *endSleepObserve
  * plain binary semaphore that would self-deadlock on the second take. Track the owning
  * thread and only touch the underlying lock on the outermost acquire.
  *
- * Only the owner writes owner/depth, and only while holding the lock, so no additional
- * synchronization is needed: a thread that does not own it either reads some other
- * thread's id or the unowned sentinel, and in both cases correctly goes on to block.
+ * The owner is read by competing tasks, so its publication must be atomic. The depth
+ * is accessed only by the owner while it holds spiLock.
  */
 class ReentrantSpiLock : public ISpiLock
 {
@@ -411,7 +427,7 @@ class ReentrantSpiLock : public ISpiLock
     void lock(void) override
     {
         ThreadId self = currentThread();
-        if (depth && owner == self) {
+        if (owner.load(std::memory_order_acquire) == self) {
             depth++;
             return;
         }
@@ -422,14 +438,14 @@ class ReentrantSpiLock : public ISpiLock
 #ifdef MESHFLOW_M9_AUTO_LIGHT_SLEEP
         sleepPowerHeld = powerHeld;
 #endif
-        owner = self;
         depth = 1;
+        owner.store(self, std::memory_order_release);
     }
 
     bool lock(uint32_t timeout) override
     {
         ThreadId self = currentThread();
-        if (depth && owner == self) {
+        if (owner.load(std::memory_order_acquire) == self) {
             depth++;
             return true;
         }
@@ -447,8 +463,8 @@ class ReentrantSpiLock : public ISpiLock
 #ifdef MESHFLOW_M9_AUTO_LIGHT_SLEEP
         sleepPowerHeld = powerHeld;
 #endif
-        owner = self;
         depth = 1;
+        owner.store(self, std::memory_order_release);
         return true;
     }
 
@@ -458,7 +474,7 @@ class ReentrantSpiLock : public ISpiLock
 #ifdef MESHFLOW_M9_AUTO_LIGHT_SLEEP
             bool powerHeld = sleepPowerHeld;
 #endif
-            owner = ThreadId();
+            owner.store(ThreadId(), std::memory_order_release);
             spiLock->unlock();
 #ifdef MESHFLOW_M9_AUTO_LIGHT_SLEEP
             meshflow_m9_pm_bus_release(powerHeld);
@@ -480,7 +496,7 @@ class ReentrantSpiLock : public ISpiLock
     static ThreadId currentThread(void) { return std::this_thread::get_id(); }
 #endif
 
-    ThreadId owner = ThreadId();
+    std::atomic<ThreadId> owner{ThreadId()};
     uint32_t depth = 0;
 };
 

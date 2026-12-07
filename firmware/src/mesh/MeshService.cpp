@@ -24,7 +24,9 @@
 #include "modules/PositionModule.h"
 #include "modules/RoutingModule.h"
 #include <assert.h>
+#include <cstdlib>
 #include <string>
+#include <time.h>
 
 #if ARCH_PORTDUINO
 #include "PortduinoGlue.h"
@@ -157,6 +159,14 @@ void MeshService::loop()
 /// The radioConfig object just changed, call this to force the hw to change to the new settings
 void MeshService::reloadConfig(int saveWhat)
 {
+#if !MESHTASTIC_EXCLUDE_TZ
+    // Apply a locally or remotely changed timezone immediately.  The regular
+    // config save below keeps it across restart without requiring one now.
+    if ((saveWhat & SEGMENT_CONFIG) && config.device.tzdef[0]) {
+        setenv("TZ", config.device.tzdef, 1);
+        tzset();
+    }
+#endif
     // Only LoRa config and channels (freq/PSK/slot) affect the radio. Saves that only touch
     // module config, device state, or the node database (e.g. favoriting a node) have no reason
     // to re-init the LoRa chip - skip it there to avoid an unnecessary and risky SPI reconfigure.

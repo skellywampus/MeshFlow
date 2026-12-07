@@ -79,7 +79,7 @@ void MapPanel::redraw(void)
     }
 
     int16_t size = MapTileSettings::getTileSize();
-#if defined(MAP_FULL_REDRAW)
+#if defined(MAP_FULL_REDRAW) && !defined(ELECROW_ThinkNode_M9)
     for (int x = 0; x < tilesX; x++) {
         for (int y = 0; y < tilesY; y++) {
             uint32_t hash = HASH(xStart + x, yStart + y);

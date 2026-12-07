@@ -7,6 +7,7 @@
 #ifdef ELECROW_ThinkNode_M9
 extern "C" void meshflow_m9_process_gps_request();
 extern "C" void meshflow_m9_process_gps_fix();
+extern "C" void meshflow_m9_process_gps_display_sleep();
 #endif
 #endif
 #if !MESHTASTIC_EXCLUDE_INPUTBROKER
@@ -475,8 +476,13 @@ void setup()
 
 #if defined(ARCH_ESP32) && defined(BOARD_HAS_PSRAM)
 #ifndef SENSECAP_INDICATOR
-    // use PSRAM for malloc calls > 2048 bytes
+    // Preserve scarce internal RAM on the M9 for Wi-Fi, DMA and task control
+    // blocks. Ordinary medium-sized allocations can use its abundant PSRAM.
+#ifdef ELECROW_ThinkNode_M9
+    heap_caps_malloc_extmem_enable(256);
+#else
     heap_caps_malloc_extmem_enable(2048);
+#endif
 #endif
 #endif
 
@@ -1420,6 +1426,16 @@ void loop()
     // The single writer of the monotonic wrap carry; every other caller only reads it.
     Time::serviceMonotonic();
 
+#ifdef ELECROW_ThinkNode_M9
+    // The PCF8563 keeps time independently while the ESP32 spends most of its
+    // battery life in light sleep. Check it occasionally on the existing loop.
+    static uint32_t lastM9RtcCheck = Time::getMillis();
+    if (Throttle::hasElapsed(lastM9RtcCheck, 5 * 60 * 1000UL)) {
+        lastM9RtcCheck = Time::getMillis();
+        reconcileM9HardwareRTC();
+    }
+#endif
+
 #if defined(MESHTASTIC_ENCRYPTED_STORAGE) && defined(MESHTASTIC_PHONEAPI_ACCESS_CONTROL)
     if (lockdownDisablePending) {
         lockdownDisablePending = false;
@@ -1537,6 +1553,7 @@ void loop()
 #endif
 
 #ifdef ELECROW_ThinkNode_M9
+    meshflow_m9_process_gps_display_sleep();
     meshflow_m9_process_gps_request();
     meshflow_m9_process_gps_fix();
 #endif

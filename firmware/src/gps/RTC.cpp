@@ -528,6 +528,43 @@ uint32_t getValidTime(RTCQuality minQuality, bool local)
     return (currentQuality >= minQuality) ? getTime(local) : 0;
 }
 
+#if defined(ELECROW_ThinkNode_M9) && defined(PCF8563_RTC)
+void reconcileM9HardwareRTC()
+{
+    if (currentQuality == RTCQualityNone || rtc_found.address != PCF_RTC_ADDRESS)
+        return;
+
+    PCF8xRTC rtc;
+#if WIRE_INTERFACES_COUNT == 2
+    TwoWire &rtcBus = *ScanI2CTwoWire::fetchI2CBus(rtc_found);
+#else
+    TwoWire &rtcBus = Wire;
+#endif
+    tm calendar{};
+    if (!rtc.begin(rtcBus, PCF_RTC_ADDRESS, PCF_RTC_CHIP) || !rtc.getTime(calendar))
+        return;
+
+    const time_t hardwareTime = gm_mktime(&calendar);
+#ifdef BUILD_EPOCH
+    if (hardwareTime < BUILD_EPOCH || uint64_t(hardwareTime) > uint64_t(BUILD_EPOCH) + FORTY_YEARS)
+        return;
+#endif
+    time_t systemTime;
+    time(&systemTime);
+    const int64_t systemError = int64_t(hardwareTime) - int64_t(systemTime);
+    const int64_t meshError = int64_t(hardwareTime) - int64_t(getTime());
+    if (systemError >= -2 && systemError <= 2 && meshError >= -2 && meshError <= 2)
+        return;
+
+    LOG_WARN("M9 clock drift: system %lld s, mesh %lld s; restoring from PCF8563",
+             (long long)systemError, (long long)meshError);
+    const timeval corrected = {.tv_sec = hardwareTime, .tv_usec = 0};
+    timeStartMs64 = Time::getMillisMonotonic();
+    zeroOffsetSecs = hardwareTime;
+    settimeofday(&corrected, NULL);
+}
+#endif
+
 #ifdef PIO_UNIT_TESTING
 void setBootRelativeTimeForUnitTest(uint32_t secondsSinceBoot)
 {

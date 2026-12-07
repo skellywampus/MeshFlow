@@ -150,6 +150,7 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
         eChannel,
         eWifi,
         eLanguage,
+        eTimezone,
         eScreenTimeout,
         eScreenLock,
         eScreenBrightness,
@@ -657,6 +658,9 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     lv_obj_t *messageSendButton = nullptr;
     lv_obj_t *gpsSettingsButton = nullptr;
     lv_obj_t *gpsSettingsLabel = nullptr;
+#ifdef ELECROW_ThinkNode_M9
+    lv_obj_t *wifiPowerSettingsLabel = nullptr;
+#endif
     lv_group_t *launcherGroup = nullptr;
     bool launcherOpen = false;
     M9ManualScreenLockSession<lv_obj_t, lv_group_t> manualLockSession;

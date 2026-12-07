@@ -4,8 +4,6 @@
 #include <functional>
 
 #if defined(ARDUINO_ARCH_ESP32) && !defined(CONFIG_IDF_TARGET_ESP32P4)
-#include "HTTPClient.h"
-
 class URLService : public ITileService
 {
   public:
@@ -19,7 +17,6 @@ class URLService : public ITileService
 
   private:
     Callback saveCB = nullptr;
-    HTTPClient http;
 };
 
 #endif

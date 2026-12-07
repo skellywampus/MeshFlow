@@ -2,6 +2,9 @@
 
 #include "graphics/view/TFT/TFTView_320x240.h"
 #include "Arduino.h"
+#ifdef ELECROW_ThinkNode_M9
+#include "esp_heap_caps.h"
+#endif
 #include "graphics/MeshFlowPerfStats.h"
 #include "graphics/common/BatteryLevel.h"
 #include "graphics/common/ChatConversationOrder.h"
@@ -40,6 +43,7 @@ extern "C" bool meshflow_m9_set_ringtone_volume(uint8_t volume);
 #include "graphics/view/TFT/TFTView_Debug.h"
 #include "graphics/view/TFT/Themes.h"
 #include "graphics/view/TFT/M9FocusTheme.h"
+#include "graphics/common/M9ClockSchedule.h"
 #include "core/lv_group_private.h"
 #include "images.h"
 #include "input/InputDriver.h"
@@ -109,6 +113,119 @@ static void setLabelTextIfChanged(lv_obj_t *label, const char *text)
         return;
     lv_label_set_text(label, text);
 }
+
+namespace {
+struct M9TimezoneChoice {
+    const char *zone;
+    const char *city;
+    const char *tzdef;
+};
+
+constexpr M9TimezoneChoice m9TimezoneChoices[] = {
+    {"Americas", "Hawaii", "HST10"}, {"Americas", "Alaska", "AKST9AKDT,M3.2.0,M11.1.0"},
+    {"Americas", "Pacific", "PST8PDT,M3.2.0,M11.1.0"}, {"Americas", "Arizona", "MST7"},
+    {"Americas", "Mountain", "MST7MDT,M3.2.0,M11.1.0"}, {"Americas", "Central", "CST6CDT,M3.2.0,M11.1.0"},
+    {"Americas", "Eastern", "EST5EDT,M3.2.0,M11.1.0"}, {"Americas", "Brasilia", "BRT3"},
+    {"Europe", "Western", "GMT0BST,M3.5.0/1,M10.5.0"}, {"Europe", "Central", "CET-1CEST,M3.5.0,M10.5.0/3"},
+    {"Europe", "Eastern", "EET-2EEST,M3.5.0/3,M10.5.0/4"}, {"Asia", "Kolkata", "IST-5:30"},
+    {"Asia", "Hong Kong", "HKT-8"}, {"Australia & Pacific", "AWST", "AWST-8"},
+    {"Australia & Pacific", "ACST", "ACST-9:30ACDT,M10.1.0,M4.1.0/3"},
+    {"Australia & Pacific", "AEST", "AEST-10AEDT,M10.1.0,M4.1.0/3"},
+    {"Australia & Pacific", "New Zealand", "NZST-12NZDT,M9.5.0,M4.1.0/3"}, {"UTC", "UTC", "UTC0"},
+};
+
+constexpr const char *m9TimezoneZones = "Auto (GPS)\nAmericas\nEurope\nAsia\nAustralia & Pacific\nUTC";
+constexpr const char *m9TimezoneZoneNames[] = {"Americas", "Europe", "Asia", "Australia & Pacific", "UTC"};
+
+const char *m9TimezoneDisplayName(const char *tzdef)
+{
+    if (!tzdef || !*tzdef)
+        return "UTC";
+    for (const auto &choice : m9TimezoneChoices) {
+        if (std::strcmp(choice.tzdef, tzdef) == 0) {
+            static char label[32];
+            std::snprintf(label, sizeof(label), "%s/%s", choice.zone, choice.city);
+            return label;
+        }
+    }
+    return "Custom";
+}
+
+uint16_t m9TimezoneZoneIndex(const char *zone)
+{
+    for (uint16_t i = 0; i < sizeof(m9TimezoneZoneNames) / sizeof(m9TimezoneZoneNames[0]); ++i)
+        if (std::strcmp(m9TimezoneZoneNames[i], zone) == 0)
+            return i + 1;
+    return 5;
+}
+
+void m9RefreshTimezoneCities(uint16_t zoneIndex, const char *selectedTzdef = nullptr)
+{
+    if (zoneIndex == 0) {
+        lv_dropdown_set_options_static(objects.settings_tzcity, "Use current location");
+        lv_dropdown_set_selected(objects.settings_tzcity, 0);
+        return;
+    }
+    --zoneIndex;
+    if (zoneIndex >= sizeof(m9TimezoneZoneNames) / sizeof(m9TimezoneZoneNames[0]))
+        zoneIndex = 4;
+    std::string cities;
+    uint16_t selected = 0, index = 0;
+    for (const auto &choice : m9TimezoneChoices) {
+        if (std::strcmp(choice.zone, m9TimezoneZoneNames[zoneIndex]) != 0)
+            continue;
+        if (!cities.empty())
+            cities += '\n';
+        cities += choice.city;
+        if (selectedTzdef && std::strcmp(choice.tzdef, selectedTzdef) == 0)
+            selected = index;
+        ++index;
+    }
+    lv_dropdown_set_options(objects.settings_tzcity, cities.c_str());
+    lv_dropdown_set_selected(objects.settings_tzcity, selected);
+}
+
+const char *m9SelectedTimezone()
+{
+    const uint16_t zoneIndex = lv_dropdown_get_selected(objects.settings_tzzone);
+    if (zoneIndex == 0)
+        return nullptr;
+    if (zoneIndex > sizeof(m9TimezoneZoneNames) / sizeof(m9TimezoneZoneNames[0]))
+        return nullptr;
+    uint16_t cityIndex = lv_dropdown_get_selected(objects.settings_tzcity);
+    for (const auto &choice : m9TimezoneChoices) {
+        if (std::strcmp(choice.zone, m9TimezoneZoneNames[zoneIndex - 1]) != 0)
+            continue;
+        if (cityIndex-- == 0)
+            return choice.tzdef;
+    }
+    return nullptr;
+}
+
+// This intentionally refuses to guess outside the supported geographic ranges.
+// A full world timezone-boundary database is too large for the M9 application slot.
+const char *m9TimezoneFromPosition(const NodePosition &position)
+{
+    if (!position.hasCoordinates())
+        return nullptr;
+    const double latitude = position.latitude / 1e7;
+    const double longitude = position.longitude / 1e7;
+    if (latitude >= 15 && latitude <= 75 && longitude >= -170 && longitude <= -60) {
+        if (longitude < -127) return "PST8PDT,M3.2.0,M11.1.0";
+        if (longitude < -112) return "MST7MDT,M3.2.0,M11.1.0";
+        if (longitude < -87) return "CST6CDT,M3.2.0,M11.1.0";
+        return "EST5EDT,M3.2.0,M11.1.0";
+    }
+    if (latitude >= 35 && latitude <= 72 && longitude >= -10 && longitude <= 45)
+        return longitude < 7 ? "GMT0BST,M3.5.0/1,M10.5.0" : longitude < 30 ? "CET-1CEST,M3.5.0,M10.5.0/3" : "EET-2EEST,M3.5.0/3,M10.5.0/4";
+    if (latitude >= 5 && latitude <= 36 && longitude >= 68 && longitude <= 90) return "IST-5:30";
+    if (latitude >= 15 && latitude <= 30 && longitude >= 105 && longitude <= 122) return "HKT-8";
+    if (latitude >= -45 && latitude <= -10 && longitude >= 110 && longitude <= 155)
+        return longitude < 129 ? "AWST-8" : longitude < 142 ? "ACST-9:30ACDT,M10.1.0,M4.1.0/3" : "AEST-10AEDT,M10.1.0,M4.1.0/3";
+    if (latitude >= -50 && latitude <= -30 && longitude >= 165 && longitude <= 180) return "NZST-12NZDT,M9.5.0,M4.1.0/3";
+    return nullptr;
+}
+} // namespace
 
 // LVGL traverses a group in insertion order, which can diverge from the
 // visible order when list rows are moved after creation.
@@ -861,6 +978,14 @@ void TFTView_320x240::init_screens(void)
     if (!displaydriver->hasLight())
         lv_obj_add_flag(objects.basic_settings_brightness_button, LV_OBJ_FLAG_HIDDEN);
 
+    // The generated MUI screen contains this control but leaves it hidden.
+    // Expose it for the M9's keyboard-driven Settings list.
+    lv_obj_clear_flag(objects.basic_settings_timezone_button, LV_OBJ_FLAG_HIDDEN);
+    lv_dropdown_set_options_static(objects.settings_tzzone, m9TimezoneZones);
+    m9RefreshTimezoneCities(5);
+    lv_label_set_text_fmt(objects.basic_settings_timezone_label, _("Timezone: %s"),
+                           m9TimezoneDisplayName(db.config.device.tzdef));
+
 #ifndef CUSTOM_TOUCH_DRIVER
     if (!displaydriver->hasTouch())
 #endif
@@ -1085,6 +1210,9 @@ void TFTView_320x240::createLauncher(void)
     lv_group_add_obj(launcherGroup, dashboardNodesCard);
     lv_group_add_obj(launcherGroup, dashboardMessagesCard);
     lv_obj_add_event_cb(dashboardNodesCard, ui_event_launcher_tile, LV_EVENT_CLICKED, this);
+#ifdef ELECROW_ThinkNode_M9
+    lv_obj_add_event_cb(dashboardNodesCard, ui_event_launcher_tile, LV_EVENT_LONG_PRESSED, this);
+#endif
     lv_obj_add_event_cb(dashboardMessagesCard, ui_event_launcher_tile, LV_EVENT_CLICKED, this);
 
     dashboardTimeLabel = lv_label_create(launcherPanel);
@@ -1191,6 +1319,10 @@ void TFTView_320x240::createLauncher(void)
         if (!launcherFirstTile)
             launcherFirstTile = tile;
         lv_obj_add_event_cb(tile, ui_event_launcher_tile, LV_EVENT_CLICKED, this);
+#ifdef ELECROW_ThinkNode_M9
+        if (entry.target == objects.map_button || entry.target == objects.nodes_button)
+            lv_obj_add_event_cb(tile, ui_event_launcher_tile, LV_EVENT_LONG_PRESSED, this);
+#endif
         lv_obj_add_event_cb(tile, ui_event_launcher_key, LV_EVENT_KEY, this);
     }
 
@@ -1220,14 +1352,19 @@ void TFTView_320x240::updateDashboardRadio(void)
     if (!launcherOpen || !dashboardRadioLabel)
         return;
     time_t now = actTime;
-#ifdef ARCH_PORTDUINO
+#if defined(ARCH_PORTDUINO) || defined(ELECROW_ThinkNode_M9)
     time(&now);
 #endif
     if (!VALID_TIME(now)) {
         setLabelTextIfChanged(dashboardRadioLabel, _("Date unavailable"));
         return;
     }
+    tm dateBuffer{};
+#if defined(ELECROW_ThinkNode_M9)
+    const tm *date = localtime_r(&now, &dateBuffer);
+#else
     const tm *date = localtime(&now);
+#endif
     char month[24], text[48];
     if (!date || !strftime(month, sizeof(month), "%B", date))
         return;
@@ -1309,6 +1446,21 @@ void TFTView_320x240::ui_event_launcher_tile(lv_event_t *e)
     if (!view || view->screenLocked)
         return;
     lv_obj_t *destination = static_cast<lv_obj_t *>(lv_event_get_current_target_obj(e)->user_data);
+#ifdef ELECROW_ThinkNode_M9
+    if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED &&
+        (destination == objects.map_button || destination == objects.nodes_button)) {
+        if (auto *indev = lv_indev_get_act()) lv_indev_wait_release(indev);
+        view->hideLauncher();
+        if (destination == objects.map_button) {
+            view->ui_set_active(objects.map_button, objects.map_panel, objects.top_map_panel);
+            view->loadMap();
+        }
+        lv_obj_send_event(destination, LV_EVENT_LONG_PRESSED, nullptr);
+        // Consume the legacy handler's paired click without opening the normal view.
+        lv_obj_send_event(destination, LV_EVENT_CLICKED, nullptr);
+        return;
+    }
+#endif
     view->hideLauncher();
     if (destination)
         lv_obj_send_event(destination, LV_EVENT_CLICKED, nullptr);
@@ -1915,6 +2067,34 @@ void TFTView_320x240::apply_hotfix(void)
         lv_obj_set_style_align(button, LV_ALIGN_TOP_MID, LV_PART_MAIN | LV_STATE_DEFAULT);
         lv_obj_set_style_shadow_width(button, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
         lv_obj_add_event_cb(button, scrollFocusImmediately, LV_EVENT_FOCUSED, nullptr);
+        wifiPowerSettingsLabel = lv_label_create(button);
+        lv_obj_set_width(wifiPowerSettingsLabel, LV_PCT(100));
+        lv_obj_set_height(wifiPowerSettingsLabel, LV_SIZE_CONTENT);
+        lv_obj_set_style_align(wifiPowerSettingsLabel, LV_ALIGN_CENTER, LV_PART_MAIN);
+        lv_label_set_long_mode(wifiPowerSettingsLabel, LV_LABEL_LONG_DOT);
+        lv_label_set_text_fmt(wifiPowerSettingsLabel, _("WiFi power: %s"),
+                              db.config.has_network ? (db.config.network.wifi_enabled ? _("On") : _("Off")) : _("..."));
+        lv_obj_add_event_cb(button, [](lv_event_t *event) {
+            auto *view = static_cast<TFTView_320x240 *>(lv_event_get_user_data(event));
+            if (!view || !view->db.config.has_network || view->activeSettings != eNone)
+                return;
+            auto network = view->db.config.network;
+            network.wifi_enabled = !network.wifi_enabled;
+            if (view->controller->sendConfig(std::move(network), view->ownNode))
+                view->notifyReboot(true);
+        }, LV_EVENT_CLICKED, this);
+        lv_obj_move_to_index(button, lv_obj_get_index(objects.basic_settings_wifi_button) + 1);
+    }
+    {
+        GroupGuard group_guard(defaultPanelGroup);
+        auto *button = lv_button_create(objects.tab_page_basic_settings);
+        lv_obj_set_size(button, LV_PCT(95), 30);
+        lv_obj_add_flag(button, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_remove_flag(button, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLL_ON_FOCUS | LV_OBJ_FLAG_SCROLL_WITH_ARROW));
+        add_style_settings_button_style(button);
+        lv_obj_set_style_align(button, LV_ALIGN_TOP_MID, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_shadow_width(button, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_add_event_cb(button, scrollFocusImmediately, LV_EVENT_FOCUSED, nullptr);
         auto *label = lv_label_create(button);
         lv_obj_set_width(label, LV_PCT(100));
         lv_obj_set_height(label, LV_SIZE_CONTENT);
@@ -2365,6 +2545,30 @@ void TFTView_320x240::ui_events_init(void)
     lv_obj_add_event_cb(objects.basic_settings_modem_preset_button, ui_event_preset_button, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.basic_settings_wifi_button, ui_event_wifi_button, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.basic_settings_language_button, ui_event_language_button, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(objects.basic_settings_timezone_button, [](lv_event_t *event) {
+        auto *view = static_cast<TFTView_320x240 *>(lv_event_get_user_data(event));
+        if (!view || lv_event_get_code(event) != LV_EVENT_CLICKED || view->activeSettings != eNone || !view->db.config.has_device)
+            return;
+        const char *tzdef = view->db.config.device.tzdef;
+        uint16_t zone = 5;
+        for (const auto &choice : m9TimezoneChoices) {
+            if (std::strcmp(choice.tzdef, tzdef) == 0) {
+                zone = m9TimezoneZoneIndex(choice.zone);
+                break;
+            }
+        }
+        lv_dropdown_set_selected(objects.settings_tzzone, zone);
+        m9RefreshTimezoneCities(zone, tzdef);
+        lv_obj_clear_flag(objects.settings_timezone, LV_OBJ_FLAG_HIDDEN);
+        lv_group_focus_obj(objects.settings_tzzone);
+        view->disablePanel(objects.controller_panel);
+        view->disablePanel(objects.tab_page_basic_settings);
+        view->activeSettings = eTimezone;
+    }, LV_EVENT_CLICKED, this);
+    lv_obj_add_event_cb(objects.settings_tzzone, [](lv_event_t *event) {
+        if (lv_event_get_code(event) == LV_EVENT_VALUE_CHANGED)
+            m9RefreshTimezoneCities(lv_dropdown_get_selected(lv_event_get_target_obj(event)));
+    }, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_add_event_cb(objects.basic_settings_channel_button, ui_event_channel_button, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.basic_settings_timeout_button, ui_event_timeout_button, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.basic_settings_screen_lock_button, ui_event_screen_lock_button, LV_EVENT_CLICKED, NULL);
@@ -3369,17 +3573,11 @@ void TFTView_320x240::ui_event_OnlineNodesButton(lv_event_t *e)
         THIS->ui_set_active(objects.nodes_button, objects.nodes_panel, objects.top_nodes_panel);
         THIS->updateNodesFiltered(true);
     } else if (event_code == LV_EVENT_LONG_PRESSED) {
-        // reset all filters
-        lv_obj_set_state(objects.nodes_filter_unknown_switch, LV_STATE_CHECKED, false);
-        lv_obj_set_state(objects.nodes_filter_offline_switch, LV_STATE_CHECKED, false);
-        lv_obj_set_state(objects.nodes_filter_public_key_switch, LV_STATE_CHECKED, false);
-        lv_obj_set_state(objects.nodes_filter_position_switch, LV_STATE_CHECKED, false);
-        lv_dropdown_set_selected(objects.nodes_filter_channel_dropdown, 0);
-        lv_dropdown_set_selected(objects.nodes_filter_hops_dropdown, 0);
-        lv_textarea_set_text(objects.nodes_filter_name_area, "");
-        THIS->ui_set_active(objects.nodes_button, objects.nodes_panel, objects.top_nodes_panel);
-        THIS->updateNodesFiltered(true);
-        THIS->storeNodeOptions();
+        // Match the home Map affordance: hold opens the existing configuration
+        // surface, while a click keeps the fast "online nodes" action.
+        if (auto *indev = lv_indev_get_act())
+            lv_indev_wait_release(indev);
+        THIS->ui_set_active(objects.nodes_button, objects.node_options_panel, objects.top_node_options_panel);
         ignoreClicked = true;
     }
 }
@@ -4841,7 +5039,8 @@ void TFTView_320x240::ui_event_positionButton(lv_event_t *e)
         if (!THIS->map) {
             THIS->loadMap();
         }
-        THIS->map->setScrolledPosition(position.latitude * 1e-7, position.longitude * 1e-7);
+        if (THIS->map)
+            THIS->map->setScrolledPosition(position.latitude * 1e-7, position.longitude * 1e-7);
     }
 }
 
@@ -5038,6 +5237,15 @@ void TFTView_320x240::ui_event_navHome(lv_event_t *e)
 
 void TFTView_320x240::loadMap(void)
 {
+#ifdef ELECROW_ThinkNode_M9
+    // Do not start extra map work when the radio/network stack has almost no
+    // internal heap left. Large free PSRAM alone cannot satisfy Wi-Fi's needs.
+    if (!map && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 4096) {
+        showLauncher();
+        messageAlert(_("Not enough memory to open map"), true);
+        return;
+    }
+#endif
     if (!map) {
         if (!storage)
             storage = createStorage().release();
@@ -5126,7 +5334,16 @@ void TFTView_320x240::loadMap(void)
                 MapTileSettings::setTileStyle("");
                 MapTileSettings::setPMTiles(false);
                 lv_obj_add_flag(objects.map_style_dropdown, LV_OBJ_FLAG_HIDDEN);
+#ifdef ELECROW_ThinkNode_M9
+                lv_dropdown_set_options(objects.map_url_dropdown, TileProvider::providers().c_str());
+                lv_dropdown_set_selected(objects.map_url_dropdown, 0);
+                TileProvider::selectTemplate(0);
+                attribution(TileProvider::url());
+                lv_obj_remove_flag(objects.map_url_dropdown, LV_OBJ_FLAG_HIDDEN);
+                showUrlInputArea(false);
+#else
                 lv_obj_add_flag(objects.map_url_dropdown, LV_OBJ_FLAG_HIDDEN);
+#endif
             } else if (!mapStyles.empty()) {
                 // populate style dropdown
                 bool savedStyleOK = false;
@@ -5180,13 +5397,21 @@ void TFTView_320x240::loadMap(void)
                 if (!url.empty())
                     savedStyleOK = true;
 
+#ifdef ELECROW_ThinkNode_M9
+                // Do not mix fallback OSM tiles into another style's local cache.
+                MapTileSettings::setSaveOK(!url.empty());
+#else
                 MapTileSettings::setSaveOK(savedStyleOK); // allow SD save only for identical style
+#endif
                 MapTileSettings::setPrefix("/maps");
             } else {
                 MapTileSettings::setPMTiles(false);
                 lv_dropdown_set_options(objects.map_url_dropdown, TileProvider::providers().c_str());
                 lv_dropdown_set_selected(objects.map_url_dropdown, 0);
                 TileProvider::selectTemplate(0);
+#ifdef ELECROW_ThinkNode_M9
+                attribution(TileProvider::url());
+#endif
                 showUrlInputArea(false);
                 // messageAlert(_("No map tiles found on SDCard!"), true);
             }
@@ -5199,6 +5424,9 @@ void TFTView_320x240::loadMap(void)
         lv_dropdown_set_options(objects.map_url_dropdown, TileProvider::providers().c_str());
         lv_dropdown_set_selected(objects.map_url_dropdown, 0);
         TileProvider::selectTemplate(0);
+#ifdef ELECROW_ThinkNode_M9
+        attribution(TileProvider::url());
+#endif
     }
 
     MapTileSettings::setUniqueId(ownNode);
@@ -5322,6 +5550,12 @@ std::string TFTView_320x240::setUrlProvider(const char *style)
         TileProvider::selectTemplate(entry);
         THIS->attribution(url);
     } else {
+#ifdef ELECROW_ThinkNode_M9
+        // Missing local style configuration must not disable the built-in online source.
+        TileProvider::selectTemplate(0);
+        lv_dropdown_set_selected(objects.map_url_dropdown, 0);
+        THIS->attribution(TileProvider::url());
+#else
         // no .url found for current style; add a <unset>> field if not exist
         ILOG_DEBUG("set provider url to %s", _(URL_UNSET));
         int32_t option = lv_dropdown_get_option_index(objects.map_url_dropdown, _(URL_UNSET));
@@ -5332,6 +5566,7 @@ std::string TFTView_320x240::setUrlProvider(const char *style)
         } else {
             lv_dropdown_set_selected(objects.map_url_dropdown, option);
         }
+#endif
     }
     return url;
 }
@@ -5636,12 +5871,19 @@ void TFTView_320x240::writePacketLog(const meshtastic_MeshPacket &p)
     // get actual time
     char timebuf[16];
     time_t curr_time;
-#ifdef ARCH_PORTDUINO
+#if defined(ARCH_PORTDUINO) || defined(ELECROW_ThinkNode_M9)
     time(&curr_time);
 #else
     curr_time = actTime;
 #endif
+#ifdef ELECROW_ThinkNode_M9
+    tm localTimeBuffer{};
+    tm *curr_tm = localtime_r(&curr_time, &localTimeBuffer);
+#else
     tm *curr_tm = localtime(&curr_time);
+#endif
+    if (!curr_tm)
+        return;
     if (VALID_TIME(curr_time)) {
         strftime(timebuf, 16, "%T", curr_tm);
     } else {
@@ -6590,6 +6832,24 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
             lv_group_focus_obj(objects.basic_settings_role_button);
             break;
         }
+        case eTimezone: {
+            meshtastic_Config_DeviceConfig &device = THIS->db.config.device;
+            const char *tzdef = m9SelectedTimezone();
+            if (!tzdef) {
+                const NodeRecord *record = THIS->ownNode ? THIS->nodeStore.find(THIS->ownNode) : nullptr;
+                tzdef = record ? m9TimezoneFromPosition(record->position) : nullptr;
+            }
+            if (tzdef && std::strcmp(device.tzdef, tzdef) != 0) {
+                std::strncpy(device.tzdef, tzdef, sizeof(device.tzdef));
+                device.tzdef[sizeof(device.tzdef) - 1] = '\0';
+                THIS->controller->sendConfig(meshtastic_Config_DeviceConfig{device}, THIS->ownNode);
+                lv_label_set_text_fmt(objects.basic_settings_timezone_label, _("Timezone: %s"),
+                                       m9TimezoneDisplayName(device.tzdef));
+            }
+            lv_obj_add_flag(objects.settings_timezone, LV_OBJ_FLAG_HIDDEN);
+            lv_group_focus_obj(objects.basic_settings_timezone_button);
+            break;
+        }
         case eRegion: {
             meshtastic_Config_LoRaConfig &lora = THIS->db.config.lora;
             meshtastic_Config_LoRaConfig_ModemPreset preset = lora.modem_preset;
@@ -6989,6 +7249,11 @@ void TFTView_320x240::ui_event_cancel(lv_event_t *e)
         case TFTView_320x240::eLanguage: {
             lv_obj_add_flag(objects.settings_language_panel, LV_OBJ_FLAG_HIDDEN);
             lv_group_focus_obj(objects.basic_settings_language_button);
+            break;
+        }
+        case TFTView_320x240::eTimezone: {
+            lv_obj_add_flag(objects.settings_timezone, LV_OBJ_FLAG_HIDDEN);
+            lv_group_focus_obj(objects.basic_settings_timezone_button);
             break;
         }
         case TFTView_320x240::eScreenTimeout: {
@@ -9189,6 +9454,7 @@ void TFTView_320x240::updateDeviceConfig(const meshtastic_Config_DeviceConfig &c
     lv_dropdown_get_selected_str(objects.settings_device_role_dropdown, buf1, sizeof(buf1));
     lv_snprintf(buf2, sizeof(buf2), _("Device Role: %s"), buf1);
     lv_label_set_text(objects.basic_settings_role_label, buf2);
+    lv_label_set_text_fmt(objects.basic_settings_timezone_label, _("Timezone: %s"), m9TimezoneDisplayName(cfg.tzdef));
 }
 
 void TFTView_320x240::updatePositionConfig(const meshtastic_Config_PositionConfig &cfg)
@@ -9264,6 +9530,10 @@ void TFTView_320x240::updateNetworkConfig(const meshtastic_Config_NetworkConfig 
     char buf[40];
     lv_snprintf(buf, sizeof(buf), _("WiFi: %s"), cfg.wifi_ssid[0] ? cfg.wifi_ssid : _("<not set>"));
     lv_label_set_text(objects.basic_settings_wifi_label, buf);
+#ifdef ELECROW_ThinkNode_M9
+    if (wifiPowerSettingsLabel)
+        lv_label_set_text_fmt(wifiPowerSettingsLabel, _("WiFi power: %s"), cfg.wifi_enabled ? _("On") : _("Off"));
+#endif
 }
 
 void TFTView_320x240::updateDisplayConfig(const meshtastic_Config_DisplayConfig &cfg)
@@ -10844,7 +11114,8 @@ void TFTView_320x240::nodePositionClicked(NodeId id)
         if (!map) {
             loadMap();
         }
-        map->setScrolledPosition(position.latitude * 1e-7, position.longitude * 1e-7);
+        if (map)
+            map->setScrolledPosition(position.latitude * 1e-7, position.longitude * 1e-7);
     }
 }
 
@@ -11274,6 +11545,10 @@ void TFTView_320x240::task_handler(void)
         if (map && activePanel == objects.map_panel && activeDisplaySurface)
             map->task_handler();
 
+#ifdef ELECROW_ThinkNode_M9
+        // A wall-clock correction backwards must not freeze the UI tick until it catches up.
+        m9RebaseClockDeadlines(curtime, lastrun1, lastrun5, lastrun10, lastrun60);
+#endif
         if (curtime - lastrun1 >= 1) { // call every 1s
             if (activeDisplaySurface && activePanel == objects.home_panel && onlineCountDirty)
                 updateNodesStatus();
@@ -11311,7 +11586,17 @@ void TFTView_320x240::task_handler(void)
                 updateLocationMap(THIS->map->getObjectsOnMap());
             }
 
+#ifdef ELECROW_ThinkNode_M9
+            // The system clock may already have been sampled by packet handling
+            // while the screen was off. Adding the whole UI tick gap to actTime
+            // again would count that interval twice on wake.
+            if (VALID_TIME(curtime))
+                actTime = curtime;
+            else
+                actTime += curtime - lastrun1;
+#else
             actTime += curtime - lastrun1;
+#endif
             lastrun1 = curtime;
             updateTime();
             updateTransferStatus();

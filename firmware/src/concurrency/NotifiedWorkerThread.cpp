@@ -25,12 +25,14 @@ bool NotifiedWorkerThread::notify(uint32_t v, bool overwrite)
  */
 IRAM_ATTR bool NotifiedWorkerThread::notifyCommon(uint32_t v, bool overwrite)
 {
-    if (overwrite || notification == 0) {
+    uint32_t empty = 0;
+    if (overwrite || notification.compare_exchange_strong(empty, v)) {
+        if (overwrite)
+            notification.store(v);
         enabled = true;
         setInterval(0); // Run ASAP
         runASAP = true;
 
-        notification = v;
         if (debugNotification) {
             LOG_DEBUG("Set notification %d", v);
         }
@@ -66,6 +68,11 @@ bool NotifiedWorkerThread::notifyLater(uint32_t delay, uint32_t v, bool overwrit
 
     if (didIt) {                   // If we didn't already have something queued, override the delay to be larger
         setIntervalFromNow(delay); // a new version of setInterval relative to the current time
+        // An IRQ can replace the timer between notify() and installing its delay.
+        // Preserve that urgent wake rather than delaying it behind this timer.
+        const uint32_t pending = notification.load();
+        if (pending && pending != v)
+            setInterval(0);
         if (debugNotification) {
             LOG_DEBUG("Delay notification %u", delay);
         }
